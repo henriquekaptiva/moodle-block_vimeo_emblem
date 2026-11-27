@@ -52,7 +52,7 @@ class save_progress extends external_api {
                 new external_value(PARAM_INT, 'Watched second index'),
                 'Newly watched unique seconds'
             ),
-            'duration' => new external_value(PARAM_FLOAT, 'Video duration in seconds'),
+            'duration' => new external_value(PARAM_FLOAT, 'Ignored. Duration is taken from the block configuration.'),
         ]);
     }
 
@@ -62,7 +62,7 @@ class save_progress extends external_api {
      * @param int $instanceid Block instance id.
      * @param string $videoid Vimeo video id.
      * @param int[] $seconds Newly watched whole seconds.
-     * @param float $duration Video duration in seconds.
+     * @param float $duration Ignored. Kept so existing clients can still call the service.
      * @return array Watch progress result.
      */
     public static function execute(int $instanceid, string $videoid, array $seconds, float $duration): array {
@@ -99,12 +99,14 @@ class save_progress extends external_api {
             $params['seconds'] = array_slice($params['seconds'], 0, manager::MAX_DURATION);
         }
 
+        // Duration is validated and then discarded. The browser must not choose it.
+        unset($params['duration']);
+
         return manager::save_progress(
             (int)$params['instanceid'],
             (int)$USER->id,
             (string)$params['videoid'],
-            $params['seconds'],
-            (float)$params['duration']
+            $params['seconds']
         );
     }
 
@@ -118,6 +120,10 @@ class save_progress extends external_api {
             'percent' => new external_value(PARAM_FLOAT, 'Unique watch percentage'),
             'completed' => new external_value(PARAM_BOOL, 'Whether the threshold was reached'),
             'badgeissued' => new external_value(PARAM_BOOL, 'Whether the badge was issued'),
+            'accepted' => new external_multiple_structure(
+                new external_value(PARAM_INT, 'Second index stored or discarded'),
+                'Submitted seconds that do not need to be sent again'
+            ),
         ]);
     }
 }

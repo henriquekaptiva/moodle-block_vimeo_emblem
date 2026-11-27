@@ -92,6 +92,11 @@ class block_vimeo_emblem_edit_form extends block_edit_form {
             $mform->addElement('static', 'config_nobadges', '', get_string('nobadgesavailable', 'block_vimeo_emblem'));
         }
 
+        $mform->addElement('text', 'config_duration', get_string('duration', 'block_vimeo_emblem'), ['size' => 8]);
+        $mform->addHelpButton('config_duration', 'duration', 'block_vimeo_emblem');
+        $mform->setDefault('config_duration', 0);
+        $mform->setType('config_duration', PARAM_INT);
+
         $mform->addElement('text', 'config_threshold', get_string('threshold', 'block_vimeo_emblem'));
         $mform->addHelpButton('config_threshold', 'threshold', 'block_vimeo_emblem');
         $mform->setDefault('config_threshold', 95);

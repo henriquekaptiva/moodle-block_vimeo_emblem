@@ -6,7 +6,7 @@ This plugin is not affiliated with Vimeo.
 
 ## Requirements
 
-- Moodle 4.5, 5.1, 5.2 or 5.3.
+- Moodle 4.5, 5.0, 5.1, 5.2 or 5.3.
 - A course badge that has already been created and enabled.
 - A Vimeo video that allows embedding.
 - The learner's browser must be able to load `https://player.vimeo.com`.
@@ -31,16 +31,18 @@ The block can be added to course pages only.
 
 ## Watch progress
 
-The browser reports unique seconds to Moodle. Seeking to the end without watching those seconds does not increase the percentage. "Prevent skipping ahead" is applied in the browser only.
+The browser reports unique seconds to Moodle. The server accepts only the video embedded in that block. The percentage uses the duration set on the block, or the duration Vimeo returns to the site, and each request can add only a few new seconds. Seeking to the end without watching those seconds does not increase the percentage. "Prevent skipping ahead" is applied in the browser only.
 
-A learner who can open the course can also submit watched seconds through the web service. Do not use this block as proof for high-stakes certification.
+Set the video duration on the block when the video is private. Otherwise the site asks Vimeo for it once and stores that value.
+
+A learner who can open the course can still submit watch data over time through the web service. Do not use this block as proof for high-stakes certification.
 
 ## Privacy
 
 The block stores, for each user and block instance, the Vimeo video id, the unique seconds watched, the duration, the percentage, whether the threshold was reached, and whether the badge was issued.
 
-Loading the player sends the user's IP address and the video id to Vimeo from the browser.
+Loading the player sends the user's IP address and the video id to Vimeo from the browser. The site server may also request the video duration from Vimeo. That request sends the video id, not the user id.
 
 ## License
 
-GNU GPL v3 or later. See http://www.gnu.org/copyleft/gpl.html.
+GNU GPL v3 or later. See the LICENSE file and http://www.gnu.org/copyleft/gpl.html.

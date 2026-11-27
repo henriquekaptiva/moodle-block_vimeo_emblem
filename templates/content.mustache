@@ -1,0 +1,67 @@
+{{!
+    This file is part of Moodle - https://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+}}
+{{!
+    @template block_vimeo_emblem/content
+
+    Embedded video, optional intro and watch progress for one block instance.
+
+    Classes required for JS:
+    * vimeo-emblema-status
+    * vimeo-emblema-bar
+    * vimeo-emblema-label
+
+    Data attributes required for JS:
+    * data-region="vimeo-emblema-status"
+
+    Context variables required for this template:
+    * showintro - bool, whether to render the intro
+    * title - HTML, block title already formatted
+    * subtitle - HTML, optional subtitle already formatted
+    * content - HTML, formatted block text
+    * showprogress - bool, whether to render the progress bar
+
+    Example context (json):
+    {
+        "showintro": true,
+        "title": "Video badge",
+        "subtitle": "Watch to earn the badge",
+        "content": "<p>Video</p>",
+        "showprogress": true
+    }
+}}
+<div class="custom-html-container vimeo-emblema-container">
+    {{#showintro}}
+    <div class="purity-block-intro">
+        <h3 class="block-main-title">{{{title}}}</h3>
+        {{#subtitle}}
+        <div class="block-title-separator"></div>
+        <div class="block-subtitle">{{{subtitle}}}</div>
+        {{/subtitle}}
+    </div>
+    {{/showintro}}
+    <div class="custom-html-content vimeo-emblema-content">
+        {{{content}}}
+    </div>
+    {{#showprogress}}
+    <div class="vimeo-emblema-status" data-region="vimeo-emblema-status" hidden>
+        <div class="vimeo-emblema-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span></span>
+        </div>
+        <p class="vimeo-emblema-label"></p>
+    </div>
+    {{/showprogress}}
+</div>

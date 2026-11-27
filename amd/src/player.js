@@ -17,8 +17,9 @@
  * Track unique Vimeo watch time and report it to Moodle.
  *
  * AMD module (define). Do not use native ES modules here: Moodle loads
- * this file with RequireJS. Rebuild amd/build with Moodle's grunt amd
- * before publishing.
+ * this file with RequireJS. The player iframe is driven with postMessage,
+ * so the page does not load player.js. Rebuild amd/build with Moodle's
+ * grunt amd before publishing.
  *
  * @module     block_vimeo_emblem/player
  * @copyright  2026 Henrique
@@ -26,7 +27,6 @@
  */
 define(['core/ajax', 'core/notification', 'core/str'], function(Ajax, Notification, Str) {
     const SAVE_INTERVAL = 5000;
-    let vimeoApiPromise = null;
 
     /**
      * @param {Object} config
@@ -60,13 +60,7 @@ define(['core/ajax', 'core/notification', 'core/str'], function(Ajax, Notificati
                 return;
             }
 
-            loadVimeoApi()
-                .then(function() {
-                    bindPlayer(iframe, videoid, config, status);
-                })
-                .catch(function() {
-                    root.dataset.vimeoEmblemaReady = '0';
-                });
+            bindPlayer(iframe, videoid, config, status);
         } catch (e) {
             // Never break Moodle navigation if the player fails.
         }
@@ -107,37 +101,140 @@ define(['core/ajax', 'core/notification', 'core/str'], function(Ajax, Notificati
     };
 
     /**
-     * Load player.js without letting its UMD wrapper register on RequireJS.
-     * An anonymous define() from Vimeo breaks Moodle menus and theme JS.
+     * Talk to one Vimeo iframe with postMessage.
      *
-     * @return {Promise}
+     * The message shape matches @vimeo/player 2.30: {method, value} out, and
+     * {event, data} or {method, value} back. No remote script is added to the page.
+     *
+     * @param {HTMLIFrameElement} iframe
+     * @return {Object}
      */
-    const loadVimeoApi = () => {
-        if (window.Vimeo && window.Vimeo.Player) {
-            return Promise.resolve();
-        }
-        if (vimeoApiPromise) {
-            return vimeoApiPromise;
-        }
-        vimeoApiPromise = new Promise(function(resolve, reject) {
-            const previousDefine = window.define;
-            if (previousDefine && previousDefine.amd) {
-                window.define = undefined;
+    const createPlayer = (iframe) => {
+        let origin = '*';
+        const listeners = {};
+        const pending = {};
+        let ready = false;
+        const readyWaiters = [];
+
+        /**
+         * @param {string} method
+         * @param {number|string} [value]
+         */
+        const post = (method, value) => {
+            if (!iframe.contentWindow) {
+                return;
             }
-            const script = document.createElement('script');
-            script.src = 'https://player.vimeo.com/api/player.js';
-            script.async = true;
-            script.onload = function() {
-                window.define = previousDefine;
+            const message = {method: method};
+            if (typeof value !== 'undefined') {
+                message.value = value;
+            }
+            iframe.contentWindow.postMessage(message, origin);
+        };
+
+        const markReady = () => {
+            if (ready) {
+                return;
+            }
+            ready = true;
+            readyWaiters.splice(0).forEach(function(resolve) {
                 resolve();
-            };
-            script.onerror = function() {
-                window.define = previousDefine;
-                reject();
-            };
-            document.head.appendChild(script);
+            });
+        };
+
+        /**
+         * @return {Promise}
+         */
+        const whenReady = () => {
+            if (ready) {
+                return Promise.resolve();
+            }
+            return new Promise(function(resolve) {
+                readyWaiters.push(resolve);
+            });
+        };
+
+        /**
+         * @param {MessageEvent} event
+         */
+        const onMessage = (event) => {
+            if (!/^https:\/\/player\.(vimeo\.com|[a-zA-Z0-9-]+\.(videoji\.(hk|cn)|vimeo\.work))$/.test(event.origin)) {
+                return;
+            }
+            if (event.source !== iframe.contentWindow) {
+                return;
+            }
+            if (origin === '*') {
+                origin = event.origin;
+            }
+            let data = event.data;
+            if (typeof data === 'string') {
+                try {
+                    data = JSON.parse(data);
+                } catch (e) {
+                    return;
+                }
+            }
+            if (!data || typeof data !== 'object') {
+                return;
+            }
+            if (data.event === 'ready' || data.method === 'ping') {
+                markReady();
+            }
+            if (data.event && data.event !== 'ready' && listeners[data.event]) {
+                listeners[data.event].forEach(function(callback) {
+                    callback(data.data || {});
+                });
+            }
+            if (data.method && pending[data.method] && pending[data.method].length) {
+                pending[data.method].shift()(data.value);
+            }
+        };
+
+        window.addEventListener('message', onMessage);
+        iframe.addEventListener('load', function() {
+            post('ping');
         });
-        return vimeoApiPromise;
+        post('ping');
+
+        /**
+         * @param {string} method
+         * @param {number|string} [value]
+         * @return {Promise}
+         */
+        const call = (method, value) => whenReady().then(function() {
+            return new Promise(function(resolve) {
+                if (!pending[method]) {
+                    pending[method] = [];
+                }
+                pending[method].push(resolve);
+                post(method, value);
+            });
+        });
+
+        return {
+            getDuration: function() {
+                return call('getDuration');
+            },
+            getCurrentTime: function() {
+                return call('getCurrentTime');
+            },
+            setCurrentTime: function(seconds) {
+                return call('setCurrentTime', seconds);
+            },
+            /**
+             * @param {string} eventName
+             * @param {Function} callback
+             */
+            on: function(eventName, callback) {
+                if (!listeners[eventName]) {
+                    listeners[eventName] = [];
+                }
+                listeners[eventName].push(callback);
+                whenReady().then(function() {
+                    post('addEventListener', eventName);
+                });
+            }
+        };
     };
 
     /**
@@ -147,7 +244,7 @@ define(['core/ajax', 'core/notification', 'core/str'], function(Ajax, Notificati
      * @param {Element|null} status
      */
     const bindPlayer = (iframe, videoid, config, status) => {
-        const player = new window.Vimeo.Player(iframe);
+        const player = createPlayer(iframe);
         const dirty = {};
         let dirtyCount = 0;
         let duration = 0;
@@ -210,6 +307,17 @@ define(['core/ajax', 'core/notification', 'core/str'], function(Ajax, Notificati
                     duration: duration
                 }
             }])[0]).then(function(result) {
+                if (Array.isArray(result.accepted)) {
+                    const kept = {};
+                    result.accepted.forEach(function(second) {
+                        kept[second] = true;
+                    });
+                    payload.forEach(function(second) {
+                        if (!kept[second]) {
+                            addDirty(second);
+                        }
+                    });
+                }
                 lastPercent = result.percent;
                 completed = result.completed;
                 const justIssued = result.badgeissued && !badgeissued;

@@ -34,17 +34,22 @@ class manager {
     /** Maximum video duration accepted, in seconds (12 hours). */
     const MAX_DURATION = 43200;
 
+    /** Maximum newly watched seconds stored from one request. */
+    const MAX_NEW_SECONDS = 15;
+
     /**
      * Merge newly watched seconds, persist progress, and issue the badge when due.
+     *
+     * The video id must be the one embedded in the block. Duration comes from the
+     * block settings or from one Vimeo response, never from the browser.
      *
      * @param int $instanceid Block instance id.
      * @param int $userid User id.
      * @param string $videoid Vimeo video id.
      * @param int[] $seconds Newly watched whole seconds.
-     * @param float $duration Video duration in seconds.
-     * @return array{percent: float, completed: bool, badgeissued: bool} Progress result.
+     * @return array{percent: float, completed: bool, badgeissued: bool, accepted: int[]} Progress result.
      */
-    public static function save_progress(int $instanceid, int $userid, string $videoid, array $seconds, float $duration): array {
+    public static function save_progress(int $instanceid, int $userid, string $videoid, array $seconds): array {
         global $CFG, $DB;
 
         $instance = $DB->get_record('block_instances', [
@@ -53,6 +58,11 @@ class manager {
         ], '*', MUST_EXIST);
 
         $config = self::load_config($instance);
+        $configuredid = self::configured_video_id($config);
+        if ($configuredid === '' || $videoid !== $configuredid) {
+            throw new \invalid_parameter_exception('videoid');
+        }
+
         $threshold = self::normalise_threshold($config->threshold ?? 95);
         $now = time();
 
@@ -62,28 +72,69 @@ class manager {
             'videoid' => $videoid,
         ]);
 
-        $duration = max(0, min(self::MAX_DURATION, $duration));
-        if ($record && (float)$record->duration > $duration) {
-            $duration = (float)$record->duration;
-        }
-        $seconds = self::sanitise_seconds($seconds, $duration);
+        $duration = self::resolve_duration($config, $record ?: null, $videoid, $now);
+        $limit = $duration > 0 ? $duration : (float)self::MAX_DURATION;
+        $clean = self::sanitise_seconds($seconds, $limit);
 
         $watched = [];
         if ($record && !empty($record->watched)) {
             $decoded = json_decode($record->watched, true);
             if (is_array($decoded)) {
-                $watched = $decoded;
+                $watched = array_map('intval', $decoded);
             }
         }
 
-        $watched = array_values(array_unique(array_merge($watched, $seconds)));
-        sort($watched, SORT_NUMERIC);
-        $possible = max(1, (int)round($duration));
-        $percent = min(100, round((count($watched) / $possible) * 100, 2));
-        if ($record) {
-            $percent = max($percent, (float)$record->percent);
+        $known = [];
+        foreach ($watched as $second) {
+            $known[(int)$second] = true;
         }
-        $completed = $percent >= $threshold ? 1 : 0;
+        $fresh = self::limit_new_seconds($clean, $watched, $record ?: null, $now);
+        $freshmap = [];
+        foreach ($fresh as $second) {
+            $freshmap[(int)$second] = true;
+        }
+
+        $watched = array_values(array_unique(array_merge($watched, $fresh)));
+        sort($watched, SORT_NUMERIC);
+        if ($duration > 0) {
+            $maxsecond = (int)ceil($duration);
+            $inrange = [];
+            foreach ($watched as $second) {
+                $second = (int)$second;
+                if ($second >= 0 && $second <= $maxsecond) {
+                    $inrange[$second] = $second;
+                }
+            }
+            $watched = array_values($inrange);
+        }
+
+        if ($duration > 0) {
+            $possible = max(1, (int)round($duration));
+            $percent = min(100, round((count($watched) / $possible) * 100, 2));
+            $completed = $percent >= $threshold ? 1 : 0;
+            // One request cannot create the row and issue the badge. Later requests
+            // still have to cover the stored seconds in real time.
+            $started = $record ? (int)$record->timecreated : $now;
+            if (!$record || ($now - $started) + 2 < count($watched)) {
+                $completed = 0;
+            }
+        } else {
+            $percent = 0;
+            $completed = 0;
+        }
+
+        $cleanmap = [];
+        foreach ($clean as $second) {
+            $cleanmap[(int)$second] = true;
+        }
+        $accepted = [];
+        foreach ($seconds as $second) {
+            $second = (int)$second;
+            if (!isset($cleanmap[$second]) || isset($known[$second]) || isset($freshmap[$second])) {
+                $accepted[$second] = $second;
+            }
+        }
+        $accepted = array_values($accepted);
 
         $data = (object) [
             'instanceid' => $instanceid,
@@ -118,6 +169,7 @@ class manager {
             'percent' => (float)$percent,
             'completed' => (bool)$completed,
             'badgeissued' => (bool)$badgeissued,
+            'accepted' => $accepted,
         ];
     }
 
@@ -196,6 +248,140 @@ class manager {
             return 95.0;
         }
         return min(100, $threshold);
+    }
+
+    /**
+     * Video id embedded in the block text.
+     *
+     * @param \stdClass $config Block configuration.
+     * @return string Numeric Vimeo id, or an empty string when the embed is missing.
+     */
+    public static function configured_video_id(\stdClass $config): string {
+        $text = $config->text ?? '';
+        if (!is_string($text) || $text === '') {
+            return '';
+        }
+        if (preg_match('#vimeo\.com/video/(\d+)#', $text, $match)) {
+            return $match[1];
+        }
+        return '';
+    }
+
+    /**
+     * Keep only the new seconds that fit the time since the last save.
+     *
+     * @param int[] $seconds Sanitised second indexes from this request.
+     * @param int[] $watched Seconds already stored.
+     * @param \stdClass|null $record Existing progress row.
+     * @param int $now Current timestamp.
+     * @return int[] Seconds that may be stored now.
+     */
+    public static function limit_new_seconds(array $seconds, array $watched, ?\stdClass $record, int $now): array {
+        $known = [];
+        foreach ($watched as $second) {
+            $known[(int)$second] = true;
+        }
+        $fresh = [];
+        foreach ($seconds as $second) {
+            $second = (int)$second;
+            if (isset($known[$second]) || isset($fresh[$second])) {
+                continue;
+            }
+            $fresh[$second] = $second;
+        }
+
+        if ($record) {
+            $elapsed = max(0, $now - (int)$record->timemodified);
+            $budget = $elapsed <= 0 ? 0 : (int)min(self::MAX_NEW_SECONDS, $elapsed + 1);
+            $started = (int)$record->timecreated;
+            if ($started <= 0) {
+                $started = (int)$record->timemodified;
+            }
+            $room = max(0, ($now - $started) + 5 - count($known));
+            $budget = (int)min($budget, $room);
+        } else {
+            $budget = 5;
+        }
+
+        $fresh = array_values($fresh);
+        if (count($fresh) <= $budget) {
+            return $fresh;
+        }
+        return array_slice($fresh, 0, $budget);
+    }
+
+    /**
+     * Duration used to score watch progress.
+     *
+     * Teacher configuration wins. Otherwise the value already stored for this
+     * user is reused. The first time, the site asks Vimeo and ignores the browser.
+     *
+     * @param \stdClass $config Block configuration.
+     * @param \stdClass|null $record Existing progress row.
+     * @param string $videoid Vimeo video id.
+     * @param int $now Current timestamp.
+     * @return float Duration in seconds, or 0 when it is not known yet.
+     */
+    private static function resolve_duration(\stdClass $config, ?\stdClass $record, string $videoid, int $now): float {
+        $configured = (int)($config->duration ?? 0);
+        if ($configured > 0) {
+            return (float)min(self::MAX_DURATION, $configured);
+        }
+        if ($record && (float)$record->duration > 0) {
+            return (float)min(self::MAX_DURATION, (float)$record->duration);
+        }
+        if ($record && ($now - (int)$record->timemodified) < 60) {
+            return 0.0;
+        }
+        $html = is_string($config->text ?? null) ? $config->text : '';
+        return self::fetch_oembed_duration($videoid, $html);
+    }
+
+    /**
+     * Ask Vimeo for the public duration of one video.
+     *
+     * @param string $videoid Numeric Vimeo video id.
+     * @param string $html Block HTML, used only to find an unlisted hash.
+     * @return float Duration in seconds, or 0 when Vimeo does not return one.
+     */
+    private static function fetch_oembed_duration(string $videoid, string $html): float {
+        if (!preg_match('/^\d{1,12}$/', $videoid)) {
+            return 0.0;
+        }
+
+        $target = 'https://vimeo.com/' . $videoid;
+        if (preg_match('/(?:\?|&|&amp;)h=([A-Za-z0-9]+)/', $html, $hash)) {
+            $target .= '/' . $hash[1];
+        }
+        $url = 'https://vimeo.com/api/oembed.json?url=' . rawurlencode($target);
+
+        try {
+            $curl = new \curl();
+            $curl->setopt([
+                'CURLOPT_CONNECTTIMEOUT' => 3,
+                'CURLOPT_TIMEOUT' => 5,
+            ]);
+            $response = $curl->get($url);
+        } catch (\Throwable $e) {
+            return 0.0;
+        }
+
+        if (!is_string($response) || $response === '' || $curl->get_errno()) {
+            return 0.0;
+        }
+        $info = $curl->get_info();
+        if (!is_array($info) || (int)($info['http_code'] ?? 0) !== 200) {
+            return 0.0;
+        }
+        $data = json_decode($response);
+        if (!is_object($data) || empty($data->duration)) {
+            return 0.0;
+        }
+        $duration = (float)$data->duration;
+        if ($duration < 1 || $duration > self::MAX_DURATION) {
+            return 0.0;
+        }
+        return $duration;
     }
 
     /**

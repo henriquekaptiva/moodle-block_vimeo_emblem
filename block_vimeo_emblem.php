@@ -80,18 +80,7 @@ class block_vimeo_emblem extends block_base {
         $showascard = !empty($this->config->show_as_card);
         $subtitle = $this->config->custom_subtitle ?? '';
         $text = $this->config->text ?? '';
-
-        $blockintro = '';
-        if ($showheader && !$showascard) {
-            $blockintro = '<div class="purity-block-intro">
-                <h3 class="block-main-title">' . $this->title . '</h3>';
-            if ($subtitle) {
-                $blockintro .= '<div class="block-title-separator"></div>
-                    <div class="block-subtitle">' .
-                    format_text($subtitle, FORMAT_HTML, ['filter' => true]) . '</div>';
-            }
-            $blockintro .= '</div>';
-        }
+        $showintro = $showheader && !$showascard;
 
         $text = file_rewrite_pluginfile_urls(
             $text,
@@ -102,41 +91,35 @@ class block_vimeo_emblem extends block_base {
             null
         );
 
-        // Drop embed <script> tags. Vimeo's player.js is a UMD bundle: if it
-        // hits RequireJS it registers an anonymous module and Moodle navigation
-        // (and Purity header colour) stops working. The AMD module loads the API.
+        // The Vimeo embed snippet includes player.js as a plain script tag.
+        // That script would run in the Moodle page. The module talks to the iframe instead.
         $text = preg_replace('#<script\b[^>]*>.*?</script>#is', '', $text);
 
-        $content = '<div class="custom-html-content vimeo-emblema-content">' .
-            format_text($text, FORMAT_HTML, $filteropt) . '</div>';
-
-        $statushtml = '';
-        if (!empty($this->config->show_progress)) {
-            $statushtml = '<div class="vimeo-emblema-status" data-region="vimeo-emblema-status" hidden>
-                <div class="vimeo-emblema-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                    <span></span>
-                </div>
-                <p class="vimeo-emblema-label"></p>
-            </div>';
-        }
-
-        $this->content->text = '
-            <div class="custom-html-container vimeo-emblema-container">
-                ' . $blockintro . '
-                ' . $content . '
-                ' . $statushtml . '
-            </div>';
+        $renderer = $this->page->get_renderer('core');
+        $this->content->text = $renderer->render_from_template('block_vimeo_emblem/content', [
+            'showintro' => $showintro,
+            'title' => $this->title,
+            'subtitle' => ($showintro && $subtitle !== '')
+                ? format_text($subtitle, FORMAT_HTML, ['filter' => true])
+                : '',
+            'content' => format_text($text, FORMAT_HTML, $filteropt),
+            'showprogress' => !empty($this->config->show_progress),
+        ]);
 
         if (isloggedin() && !isguestuser() && !empty($this->instance->id)) {
             $percent = 0;
             $completed = 0;
             $badgeissued = 0;
+            $configuredvideoid = \block_vimeo_emblem\manager::configured_video_id($this->config);
             try {
                 $records = $DB->get_records('block_vimeo_emblem', [
                     'instanceid' => $this->instance->id,
                     'userid' => $USER->id,
                 ]);
                 foreach ($records as $record) {
+                    if ($configuredvideoid === '' || $record->videoid !== $configuredvideoid) {
+                        continue;
+                    }
                     $percent = max($percent, (float)$record->percent);
                     $completed = $completed || (int)$record->completed;
                     $badgeissued = $badgeissued || (int)$record->badgeissued;
