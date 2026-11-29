@@ -38,8 +38,18 @@ function xmldb_block_vimeo_emblem_upgrade($oldversion) {
     if ($oldversion < 2026112700) {
         $table = new xmldb_table('block_vimeo_emblem');
         $field = new xmldb_field('videoid', XMLDB_TYPE_CHAR, '40', null, XMLDB_NOTNULL, null, '0', 'userid');
+        $index = new xmldb_index('instance_user_video', XMLDB_INDEX_UNIQUE, ['instanceid', 'userid', 'videoid']);
+
         if ($dbman->table_exists($table) && $dbman->field_exists($table, $field)) {
+            // videoid is part of the unique index. Moodle refuses to change the
+            // column until that index is removed, and then the index is restored.
+            if ($dbman->index_exists($table, $index)) {
+                $dbman->drop_index($table, $index);
+            }
             $dbman->change_field_default($table, $field);
+            if (!$dbman->index_exists($table, $index)) {
+                $dbman->add_index($table, $index);
+            }
         }
 
         // Duration used to be whatever the browser sent. Clear it so the next
